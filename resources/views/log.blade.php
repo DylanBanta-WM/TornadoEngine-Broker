@@ -1,4 +1,4 @@
-<x-admin-layout :title="__('Administration')">
+<x-admin-layout :title="__('Settings')">
     <x-administration-tabs current="broker" />
 
     <div>
