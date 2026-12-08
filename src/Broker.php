@@ -116,6 +116,12 @@ class Broker
         return $this->filter->apply($text);
     }
 
+    /** A file's name: names in it are replaced however they're joined (braxton_brann.jpg, BraxtonBrann.pdf). */
+    public function filterFilename(string $name): string
+    {
+        return $this->filter->applyToFilename($name);
+    }
+
     /**
      * Many short texts at once (for example the words in an image), with one check for changed people.
      *

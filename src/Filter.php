@@ -26,8 +26,11 @@ class Filter
     /** @var array<string, string>|null exact value => replacement */
     private ?array $exact = null;
 
-    /** @var array<string, string>|null lower-case name (full, given or family) => replacement, matched as whole words (a given or family name only capitalized) */
+    /** @var array<string, string>|null lower-case name (full, given or family) => replacement, matched as whole words (see wordFor) */
     private ?array $words = null;
+
+    /** @var array<string, string>|null */
+    private ?array $joined = null;
 
     public function apply(string $text, bool $sync = true): string
     {
@@ -51,14 +54,7 @@ class Filter
         foreach (array_chunk($this->words, 300, true) as $chunk) {
             $pattern = '/(?<![\w@.-])(?:'.implode('|', array_map(fn ($w) => preg_quote($w, '/'), array_keys($chunk))).')(?![\w@-])/iu';
             $text = preg_replace_callback($pattern, function ($m) {
-                $replacement = $this->words[mb_strtolower($m[0])] ?? null;
-                // A first or last name on its own only when it starts with a capital letter, so names that are
-                // also words (Will, May, Grace, King) leave "will", "may" and "king" alone. Full names: any case.
-                if ($replacement === null || (! str_starts_with($replacement, '[name ') && mb_strtoupper(mb_substr($m[0], 0, 1)) !== mb_substr($m[0], 0, 1))) {
-                    return $m[0];
-                }
-
-                return $replacement;
+                return $this->wordFor($m[0]) ?? $m[0];
             }, $text) ?? $text;
         }
 
@@ -83,7 +79,7 @@ class Filter
 
     public function forget(): void
     {
-        $this->exact = $this->words = $this->fuzzy = null;
+        $this->exact = $this->words = $this->fuzzy = $this->joined = null;
     }
 
     /** Characters OCR mixes up, each mapped to one stand-in (and letter pairs read as one letter). */
@@ -140,6 +136,87 @@ class Filter
             }
         }
         $this->fuzzy = array_map('array_values', $fuzzy);
+    }
+
+    /**
+     * A file's name. Names in it are replaced however they're joined (braxton.jpg, braxton_brann.png,
+     * BraxtonBrann.pdf): underscores, dots and hyphens, and capitalized words run together.
+     */
+    public function applyToFilename(string $name, bool $sync = true): string
+    {
+        if ($sync) {
+            $this->sync();
+        }
+        $this->load();
+        $joined = $this->joined();
+
+        // A full name with underscores, dots or hyphens between its parts, in any case: will_smith is Will Smith.
+        $full = array_filter($this->words, fn ($replacement, $key) => str_starts_with($replacement, '[name ') && str_contains($key, ' '), ARRAY_FILTER_USE_BOTH);
+        foreach (array_chunk($full, 300, true) as $chunk) {
+            $pattern = '/(?<![\pL@])(?:'.implode('|', array_map(fn ($key) => str_replace(' ', '[\s_.-]+', preg_quote($key, '/')), array_keys($chunk))).')(?![\pL@])/iu';
+            $name = preg_replace_callback($pattern, fn ($m) => $full[mb_strtolower(preg_replace('/[\s_.-]+/u', ' ', $m[0]))] ?? $m[0], $name) ?? $name;
+        }
+        $name = $this->apply($name, sync: false);
+
+        $parts = preg_split(self::WRITTEN, $name, -1, PREG_SPLIT_OFFSET_CAPTURE);
+        $out = '';
+        $last = 0;
+        foreach ($parts as [$original, $offset]) {
+            $part = preg_replace_callback('/\pL+/u', function ($m) use ($joined) {
+                if (($replacement = $this->wordFor($m[0]) ?? $joined[mb_strtolower($m[0])] ?? null) !== null) {
+                    return $replacement;
+                }
+
+                // Capitalized words run together: BraxtonBrann is Braxton and Brann.
+                return preg_replace_callback('/\p{Lu}+(?=\p{Lu}\p{Ll})|\p{Lu}?\p{Ll}+|\p{Lu}+/u',
+                    fn ($p) => $this->wordFor($p[0]) ?? $p[0], $m[0]) ?? $m[0];
+            }, $original) ?? $original;
+            $out .= substr($name, $last, $offset - $last).$part;
+            $last = $offset + strlen($original);
+        }
+
+        return $out.substr($name, $last);
+    }
+
+    /**
+     * What a name in the text becomes, or null to leave it. Full names in any case. A first or last name on its own
+     * too, unless it's written in lower case and is also an everyday word (resources/common-words.txt), so "will",
+     * "may" and "the king" stay while "braxton", "Will" and "KING" are replaced.
+     */
+    private function wordFor(string $match): ?string
+    {
+        $key = mb_strtolower($match);
+        $replacement = $this->words[$key] ?? null;
+        if ($replacement === null || str_starts_with($replacement, '[name ')) {
+            return $replacement;
+        }
+
+        return mb_substr($match, 0, 1) !== mb_strtoupper(mb_substr($match, 0, 1)) && isset(self::commonWords()[$key]) ? null : $replacement;
+    }
+
+    /** @return array<string, true> */
+    private static function commonWords(): array
+    {
+        static $words = null;
+
+        return $words ??= array_fill_keys(array_filter(array_map('trim', file(dirname(__DIR__).'/resources/common-words.txt') ?: []),
+            fn ($line) => $line !== '' && ! str_starts_with($line, '#')), true);
+    }
+
+    /** @return array<string, string> full names with the spaces and hyphens taken out (braxtonbrann) => replacement */
+    private function joined(): array
+    {
+        if ($this->joined === null) {
+            $this->joined = [];
+            foreach ($this->words as $key => $replacement) {
+                $together = preg_replace('/\PL+/u', '', $key) ?? $key;
+                if ($together !== $key && $together !== '' && ! isset($this->words[$together])) {
+                    $this->joined[$together] = $replacement;
+                }
+            }
+        }
+
+        return $this->joined;
     }
 
     private function safetyNet(string $text): string

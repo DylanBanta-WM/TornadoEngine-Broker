@@ -143,11 +143,11 @@ class BrokerTest extends TestCase
     {
         $this->setUpBroker();
         foreach (range(1, Filter::SHARED_LIMIT + 1) as $i) {
-            Person::create(['kind' => 'student', 'email' => "s{$i}@school.test", 'pseudonym' => sprintf('p-%010x', $i), 'values' => [['student', 'externalIds']]]);
+            Person::create(['kind' => 'student', 'email' => "s{$i}@school.test", 'pseudonym' => sprintf('p-%010x', $i), 'values' => [['senior', 'externalIds']]]);
         }
         app(Filter::class)->forget();
 
-        $this->assertSame('All students and every student', $this->filter('All students and every student'));
+        $this->assertSame('All seniors and every senior', $this->filter('All seniors and every senior'));
     }
 
     public function test_values_are_only_replaced_whole(): void
@@ -344,16 +344,50 @@ class BrokerTest extends TestCase
         $this->assertSame('[given '.Pseudonym::for('rowan.solo@school.test').']', $this->filter('Rowan'), 'a name only one person has');
     }
 
-    public function test_a_first_or_last_name_alone_only_counts_when_capitalized(): void
+    public function test_a_lower_case_first_or_last_name_alone_is_replaced_unless_its_an_everyday_word(): void
     {
         $student = Role::where('name', 'Student')->first();
         User::factory()->create(['email' => 'will.king@school.test', 'name' => 'Will King'])->roles()->attach($student);
+        User::factory()->create(['email' => 'braxton.brann@school.test', 'name' => 'Braxton Brann'])->roles()->attach($student);
         $this->setUpBroker();
         $will = Pseudonym::for('will.king@school.test');
+        $b = Pseudonym::for('braxton.brann@school.test');
+
+        $this->assertSame("ask [given {$b}] about [family {$b}]'s form", $this->filter("ask braxton about brann's form"));
 
         $this->assertSame('I will check the king report', $this->filter('I will check the king report'));
         $this->assertSame("[given {$will}] was absent. [family {$will}] too. [given {$will}]", $this->filter('Will was absent. KING too. WILL'));
         $this->assertSame("Hi [name {$will}] and [name {$will}]", $this->filter('Hi will king and WILL KING'), 'full names in any case');
+    }
+
+    public function test_names_in_file_names_are_replaced_in_any_case_and_however_theyre_joined(): void
+    {
+        $student = Role::where('name', 'Student')->first();
+        User::factory()->create(['email' => 'braxton.brann@school.test', 'name' => 'Braxton Brann'])->roles()->attach($student);
+        $this->setUpBroker();
+        $b = Pseudonym::for('braxton.brann@school.test');
+        $name = fn (string $file) => app(Broker::class)->filterFilename($file);
+
+        $this->assertSame("[given {$b}].jpg", $name('braxton.jpg'));
+        $this->assertSame("[name {$b}].jpg", $name('Braxton Brann.jpg'));
+        $this->assertSame("[name {$b}]_2026.png", $name('braxton_brann_2026.png'));
+        $this->assertSame("[name {$b}].png", $name('braxton-brann.png'));
+        $this->assertSame("[name {$b}].jpg", $name('Braxton.Brann.jpg'));
+        $this->assertSame("[family {$b}]_[given {$b}].jpg", $name('brann_braxton.jpg'), 'parts in another order');
+        $this->assertSame("[name {$b}].pdf", $name('BraxtonBrann.pdf'));
+        $this->assertSame("[given {$b}][family {$b}]Notes.pdf", $name('BraxtonBrannNotes.pdf'));
+        $this->assertSame("[name {$b}].pdf", $name('braxtonbrann.pdf'));
+        $this->assertSame("IMG_[family {$b}]_track.jpg", $name('IMG_brann_track.jpg'));
+        $this->assertSame($this->address('braxton.brann@school.test').'.csv', $name('braxton.brann@school.test.csv'));
+        $this->assertSame('roster_2026.xlsx', $name('roster_2026.xlsx'));
+        $this->assertSame('track_meet_may.jpg', $name('track_meet_may.jpg'), 'everyday words stay');
+        User::factory()->create(['email' => 'will.king@school.test', 'name' => 'Will King'])->roles()->attach($student);
+        $this->refresh();
+        app(Filter::class)->forget();
+        $will = Pseudonym::for('will.king@school.test');
+        $this->assertSame("[name {$will}].pdf", $name('will_king.pdf'), 'everyday words that are a full name together');
+        $this->assertSame('will_check.pdf', $name('will_check.pdf'));
+        $this->assertSame('Braxton Brann.jpg', app(Broker::class)->display($name('braxton_brann.jpg')), 'the person sees the real name again (as the directory spells it)');
     }
 
     public function test_the_name_list_is_cached_until_the_directory_changes(): void
